@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CPI Inflation Predictor</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <canvas id="particle-canvas"></canvas>
+  <div class="main-wrapper">
+    <div class="container">
+      <h2>CPI Predictor</h2>
+      <p class="subtitle">Forecast percent change based on historical patterns</p>
+
+      <form method="post" action="/predict" id="prediction-form">
+        
+        <div class="form-group">
+          <label for="item">Consumer Price Index Item</label>
+          <select name="consumer_price_index_item" id="item" required>
+            {% for val in unique_values['items'] %}
+              <option value="{{ val }}">{{ val.title() }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="month">Month of Forecast</label>
+          <select name="month_of_forecast" id="month" required>
+            {% for val in unique_values['months'] %}
+              <option value="{{ val }}">{{ val.title() }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="year_forecast">Year of Forecast</label>
+          <input type="number" name="year_of_forecast" id="year_forecast" placeholder="e.g. 2024" required>
+        </div>
+
+        <div class="form-group">
+          <label for="year_being_forecast">Year Being Forecast</label>
+          <input type="number" name="year_being_forecast" id="year_being_forecast" placeholder="e.g. 2025" required>
+        </div>
+
+        <div class="form-group">
+          <label for="attribute">Attribute</label>
+          <select name="attribute" id="attribute" required>
+            {% for val in unique_values['attributes'] %}
+              <option value="{{ val }}">{{ val.title() }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <button type="submit" id="submit-btn">Predict Percent Change</button>
+      </form>
+    </div>
+
+    <div class="result-card hidden flip-container" id="result-card">
+      <div class="flipper" id="flipper">
+        
+        <!-- Front Face -->
+        <div class="front">
+          <button class="flip-btn" id="flip-to-back" title="View Raw Data">🗃️ View Raw Data</button>
+          <h3 id="result-text"></h3>
+          <p id="insight-text" class="insight"></p>
+          <div class="chart-container" id="chart-container">
+            <canvas id="historyChart"></canvas>
+          </div>
+        </div>
+        
+        <!-- Back Face -->
+        <div class="back">
+          <button class="flip-btn" id="flip-to-front" title="Back to Chart">↩️ Back</button>
+          <h3>Historical Data</h3>
+          <div class="table-container">
+            <table id="raw-data-table">
+              <thead>
+                <tr>
+                  <th>Year</th>
+                  <th>Percent Change</th>
+                </tr>
+              </thead>
+              <tbody>
+                <!-- Populated by JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let historyChart = null;
+    let currentRawData = { years: [], changes: [] };
+
+    document.getElementById('flip-to-back').addEventListener('click', () => {
+      document.getElementById('flipper').classList.add('flipped');
+    });
+    
+    document.getElementById('flip-to-front').addEventListener('click', () => {
+      document.getElementById('flipper').classList.remove('flipped');
+    });
+
+    // Existing form handling
+    document.getElementById('prediction-form').addEventListener('submit', async function(e) {
+      e.preventDefault();
+      
+      const btn = document.getElementById('submit-btn');
+      const resultCard = document.getElementById('result-card');
+      const resultText = document.getElementById('result-text');
+      
+      // Reset UI
+      btn.classList.add('loading');
+      btn.innerHTML = 'Predicting...';
+      btn.disabled = true;
+      resultCard.classList.remove('error');
+      resultCard.classList.add('hidden');
+      resultCard.classList.remove('show');
+
+      const formData = new FormData(this);
+      const data = Object.fromEntries(formData.entries());
+
+      try {
+        const response = await fetch('/predict_api', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(data)
+        });
+        
+        const result = await response.json();
+        
+        if (response.ok) {
+          resultText.innerHTML = `Predicted Percent Change: <span class="highlight-number">0.00%</span>`;
+          
+          // Handle Insight
+          const insightEl = document.getElementById('insight-text');
+          insightEl.innerText = result.insight || "";
+          insightEl.className = "insight " + (result.insight_type || "neutral");
+          
+          resultCard.classList.add('show');
+          resultCard.classList.remove('hidden');
+          
+          // Animate number
+          const target = parseFloat(result.prediction);
+          animateValue(0, target, 1500);
+
+          // Fetch historical data for chart & table
+          document.getElementById('chart-container').style.display = 'block';
+          fetchHistoryAndRenderChart(data);
+          
+        } else {
+          resultCard.classList.add('error', 'show');
+          resultCard.classList.remove('hidden');
+          resultText.innerText = result.error || "Error occurred";
+          document.getElementById('chart-container').style.display = 'none';
+          document.getElementById('insight-text').innerText = "";
+        }
+      } catch (err) {
+        resultCard.classList.add('error', 'show');
+        resultCard.classList.remove('hidden');
+        resultText.innerText = "Failed to fetch prediction";
+        document.getElementById('chart-container').style.display = 'none';
+        document.getElementById('insight-text').innerText = "";
+      } finally {
+        btn.classList.remove('loading');
+        btn.innerHTML = 'Predict Percent Change';
+        btn.disabled = false;
+      }
+    });
+
+    async function fetchHistoryAndRenderChart(formData) {
+      try {
+        const response = await fetch('/history_api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(formData)
+        });
+        const result = await response.json();
+        
+        if (response.ok && result.years && result.years.length > 0) {
+          currentRawData = result;
+          renderChart(result.years, result.changes, formData.consumer_price_index_item);
+          populateTable(result.years, result.changes);
+        } else {
+           // No data or error, hide chart
+           if (historyChart) historyChart.destroy();
+           document.getElementById('chart-container').style.display = 'none';
+           currentRawData = { years: [], changes: [] };
+           populateTable([], []);
+        }
+      } catch(e) {
+        console.error("Error fetching history", e);
+      }
+    }
+
+    function populateTable(years, changes) {
+      const tbody = document.querySelector('#raw-data-table tbody');
+      tbody.innerHTML = '';
+      if (years.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="2">No historical data available.</td></tr>';
+        return;
+      }
+      // Iterate backwards to show newest first
+      for (let i = years.length - 1; i >= 0; i--) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${years[i]}</td><td>${changes[i].toFixed(2)}%</td>`;
+        tbody.appendChild(tr);
+      }
+    }
+
+    function renderChart(labels, data, itemTitle) {
+      const ctx = document.getElementById('historyChart').getContext('2d');
+      
+      if (historyChart) {
+        historyChart.destroy();
+      }
+
+      historyChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: `Historical Trend: ${itemTitle.toUpperCase()}`,
+            data: data,
+            borderColor: '#818cf8',
+            backgroundColor: 'rgba(129, 140, 248, 0.2)',
+            borderWidth: 2,
+            tension: 0.4,
+            fill: true,
+            pointBackgroundColor: '#c084fc',
+            pointRadius: 4,
+            pointHoverRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: {
+              labels: { color: '#cbd5e1' }
+            }
+          },
+          scales: {
+            y: {
+              ticks: { color: '#94a3b8' },
+              grid: { color: 'rgba(255, 255, 255, 0.1)' }
+            },
+            x: {
+              ticks: { color: '#94a3b8' },
+              grid: { color: 'rgba(255, 255, 255, 0.1)' }
+            }
+          },
+          animation: {
+            duration: 2000,
+            easing: 'easeOutQuart'
+          }
+        }
+      });
+    }
+
+    function animateValue(start, end, duration) {
+      let startTimestamp = null;
+      const step = (timestamp) => {
+        if (!startTimestamp) startTimestamp = timestamp;
+        const progress = Math.min((timestamp - startTimestamp) / duration, 1);
+        const current = (progress * (end - start) + start).toFixed(2);
+        
+        // Easing out cubic
+        const easeOut = 1 - Math.pow(1 - progress, 3);
+        const easeCurrent = (easeOut * (end - start) + start).toFixed(2);
+        
+        document.querySelector('.highlight-number').innerText = easeCurrent + "%";
+        if (progress < 1) {
+          window.requestAnimationFrame(step);
+        } else {
+          document.querySelector('.highlight-number').innerText = end.toFixed(2) + "%";
+        }
+      };
+      window.requestAnimationFrame(step);
+    }
+
+    // --- Interactive Particle Background ---
+    const canvas = document.getElementById('particle-canvas');
+    const ctx = canvas.getContext('2d');
+    
+    let width, height;
+    let particles = [];
+    
+    // Mouse interaction
+    let mouse = { x: null, y: null, radius: 150 };
+    window.addEventListener('mousemove', (e) => {
+      mouse.x = e.x;
+      mouse.y = e.y;
+    });
+    window.addEventListener('mouseout', () => {
+      mouse.x = null;
+      mouse.y = null;
+    });
+
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    }
+    
+    window.addEventListener('resize', resize);
+    resize();
+
+    class Particle {
+      constructor() {
+        this.x = Math.random() * width;
+        this.y = Math.random() * height;
+        this.size = Math.random() * 2 + 1;
+        this.baseX = this.x;
+        this.baseY = this.y;
+        this.density = (Math.random() * 20) + 1;
+        this.color = `rgba(${Math.floor(Math.random()*100 + 100)}, ${Math.floor(Math.random()*100 + 100)}, 255, 0.8)`;
+      }
+      
+      draw() {
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      
+      update() {
+        // Slow random drift
+        this.baseX += (Math.random() - 0.5) * 0.5;
+        this.baseY += (Math.random() - 0.5) * 0.5;
+        
+        if (this.baseX < 0 || this.baseX > width) this.baseX = Math.random() * width;
+        if (this.baseY < 0 || this.baseY > height) this.baseY = Math.random() * height;
+        
+        // Mouse interaction
+        if (mouse.x !== null) {
+          let dx = mouse.x - this.x;
+          let dy = mouse.y - this.y;
+          let distance = Math.sqrt(dx * dx + dy * dy);
+          let forceDirectionX = dx / distance;
+          let forceDirectionY = dy / distance;
+          
+          const maxDistance = mouse.radius;
+          let force = (maxDistance - distance) / maxDistance;
+          
+          if (force < 0) force = 0;
+          
+          let directionX = (forceDirectionX * force * this.density);
+          let directionY = (forceDirectionY * force * this.density);
+          
+          if (distance < mouse.radius) {
+            this.x -= directionX;
+            this.y -= directionY;
+          } else {
+            if (this.x !== this.baseX) {
+              let dx = this.x - this.baseX;
+              this.x -= dx / 10;
+            }
+            if (this.y !== this.baseY) {
+              let dy = this.y - this.baseY;
+              this.y -= dy / 10;
+            }
+          }
+        } else {
+          // Return to base
+          if (this.x !== this.baseX) this.x -= (this.x - this.baseX) / 10;
+          if (this.y !== this.baseY) this.y -= (this.y - this.baseY) / 10;
+        }
+      }
+    }
+
+    function initParticles() {
+      particles = [];
+      const numParticles = (width * height) / 9000; 
+      for (let i = 0; i < numParticles; i++) {
+        particles.push(new Particle());
+      }
+    }
+    initParticles();
+
+    function animateParticles() {
+      ctx.clearRect(0, 0, width, height);
+      for (let i = 0; i < particles.length; i++) {
+        particles[i].update();
+        ctx.fillStyle = particles[i].color;
+        particles[i].draw();
+        
+        // Connect nearby particles
+        for (let j = i; j < particles.length; j++) {
+          const dx = particles[i].x - particles[j].x;
+          const dy = particles[i].y - particles[j].y;
+          const distance = Math.sqrt(dx * dx + dy * dy);
+          
+          if (distance < 100) {
+            ctx.beginPath();
+            ctx.strokeStyle = `rgba(150, 150, 255, ${0.2 - distance/500})`;
+            ctx.lineWidth = 1;
+            ctx.moveTo(particles[i].x, particles[i].y);
+            ctx.lineTo(particles[j].x, particles[j].y);
+            ctx.stroke();
+            ctx.closePath();
+          }
+        }
+      }
+      requestAnimationFrame(animateParticles);
+    }
+    animateParticles();
+  </script>
+</body>
+</html>
